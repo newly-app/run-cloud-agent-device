@@ -1,0 +1,71 @@
+{
+  "name": "@run-cloud/agent-device",
+  "version": "0.2.0-next.2",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "agent-device": {
+    "apiVersion": 3,
+    "provider": "runcloud"
+  },
+  "type": "module",
+  "description": "run.cloud iOS Simulators and Android emulators as an agent-device provider plugin.",
+  "keywords": [
+    "agent-device",
+    "run-cloud",
+    "run.cloud",
+    "ios-simulator",
+    "android-emulator",
+    "mobile-testing",
+    "ai-agents",
+    "mcp"
+  ],
+  "files": [
+    "dist",
+    "THIRD-PARTY-LICENSES.md"
+  ],
+  "scripts": {
+    "build": "tsdown --config tsdown.config.ts",
+    "prepack": "pnpm build"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./agent-device": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "devDependencies": {
+    "@agent-device/capture-kit": "workspace:*",
+    "@agent-device/contracts": "workspace:*",
+    "@agent-device/kernel": "workspace:*",
+    "@agent-device/plugins": "workspace:*",
+    "@agent-device/provider-webdriver": "workspace:*",
+    "@run-cloud/sdk": "^0.68.0",
+    "agent-device": "workspace:*"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "import": "./dist/agent-device.mjs"
+      },
+      "./agent-device": {
+        "import": "./dist/agent-device.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/newly-app/run-cloud-agent-device.git"
+  },
+  "homepage": "https://github.com/newly-app/run-cloud-agent-device#readme",
+  "bugs": {
+    "url": "https://github.com/newly-app/run-cloud-agent-device/issues"
+  }
+}

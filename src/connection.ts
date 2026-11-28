@@ -1,0 +1,114 @@
+import type { CliFlags } from '@agent-device/contracts/command';
+import { rejectRefusedProviderProfileFields } from '@agent-device/contracts/provider-profile-fields';
+import type { ProviderConnectionVerification } from '@agent-device/contracts/remote';
+import { AppError } from '@agent-device/kernel/errors';
+import { createRunCloudApi, runCloudCall } from './client.ts';
+import {
+  RUNCLOUD_PROFILE_FIELDS,
+  RUNCLOUD_PROVIDER,
+  RUNCLOUD_SERVICE,
+  selectRunCloudDevice,
+  type RunCloudPlatform,
+} from './device.ts';
+
+/** The variables `@run-cloud/sdk` reads its key from, in the order it reads them. */
+export const RUNCLOUD_CREDENTIAL_VARIABLES = [
+  'RUN_CLOUD_API_KEY',
+  'RUN_CLOUD_API_TOKEN',
+  'RUN_CLOUD_CI_ENVIRONMENT_TOKEN',
+] as const;
+export const RUNCLOUD_BASE_URL_VARIABLE = 'RUN_CLOUD_API_URL';
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export function readRunCloudApiKey(env: Env): string | undefined {
+  for (const name of RUNCLOUD_CREDENTIAL_VARIABLES) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+export function readRunCloudBaseUrl(env: Env): string | undefined {
+  return env[RUNCLOUD_BASE_URL_VARIABLE]?.trim() || undefined;
+}
+
+export function requireRunCloudApiKey(env: Env, command: string): string {
+  const key = readRunCloudApiKey(env);
+  if (!key) {
+    throw new AppError('INVALID_ARGS', `${command} needs RUN_CLOUD_API_KEY, a run.cloud API key.`, {
+      hint: 'Create an API key at https://run.cloud/dashboard/keys.',
+    });
+  }
+  return key;
+}
+
+/** `--platform ios` (the default) or `--platform android`. */
+export function requireRunCloudPlatform(flags: Pick<CliFlags, 'platform'>): RunCloudPlatform {
+  const platform = flags.platform;
+  if (platform === undefined || platform === 'ios' || platform === 'apple') return 'ios';
+  if (platform === 'android') return 'android';
+  throw new AppError(
+    'INVALID_ARGS',
+    `run.cloud serves iOS Simulators and Android emulators; pass --platform ios or --platform android (got ${platform}).`,
+  );
+}
+
+/** `agent-device connect runcloud`: the profile a lease reads. No session starts until a device command. */
+export function resolveRunCloudConnection({ flags, env }: { flags: CliFlags; env: Env }) {
+  rejectRefusedProviderProfileFields(flags, RUNCLOUD_PROFILE_FIELDS);
+  requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`);
+  const platform = requireRunCloudPlatform(flags);
+  const selection = selectRunCloudDevice(platform, flags);
+  return {
+    profile: {
+      leaseProvider: RUNCLOUD_PROVIDER,
+      platform,
+      // The device's own name, so later commands select it by the name the device carries.
+      ...(flags.device ? { device: selection.name } : {}),
+      ...(flags.providerOsVersion ? { providerOsVersion: flags.providerOsVersion } : {}),
+    } as const,
+  };
+}
+
+/** Checks the key with one authenticated read of the platform's sessions; it starts nothing. */
+export async function verifyRunCloudConnection({
+  flags,
+  env,
+  fetch,
+}: {
+  flags: CliFlags;
+  env: Env;
+  fetch?: typeof globalThis.fetch;
+}): Promise<ProviderConnectionVerification> {
+  rejectRefusedProviderProfileFields(flags, RUNCLOUD_PROFILE_FIELDS);
+  const apiKey = requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`);
+  const platform = requireRunCloudPlatform(flags);
+  const selection = selectRunCloudDevice(platform, flags);
+  const api = createRunCloudApi({
+    apiKey,
+    ...(readRunCloudBaseUrl(env) ? { baseUrl: readRunCloudBaseUrl(env) } : {}),
+    ...(fetch ? { fetch } : {}),
+  });
+  await runCloudCall('verify', async () => await api[platform].list());
+  return {
+    provider: RUNCLOUD_PROVIDER,
+    service: RUNCLOUD_SERVICE,
+    verificationMessage: `run.cloud API key verified; the ${platform === 'ios' ? 'Simulator' : 'emulator'} starts on the first device command.`,
+    device: {
+      status: 'deferred',
+      name: selection.name,
+      platform,
+      ...(selection.platform === 'ios' && selection.platformVersion
+        ? { osVersion: selection.platformVersion }
+        : {}),
+    },
+    app: {
+      status: 'missing',
+      message:
+        platform === 'ios'
+          ? 'Install a Simulator .app after the session starts: agent-device install <bundle id> <path>.'
+          : 'Install an .apk after the session starts: agent-device install <package> <path>.',
+    },
+  };
+}

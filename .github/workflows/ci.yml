@@ -1,0 +1,40 @@
+# The CI of the public mirror, github.com/newly-app/run-cloud-agent-device, where this folder is the
+# repository root. In run.cloud's monorepo this file sits under run-cloud/agent-device-plugin/.github/,
+# which GitHub Actions never reads; the monorepo builds the plugin in its own tests workflow.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build, test and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Clones agent-device at AGENT_DEVICE_VERSION, bundles @run-cloud/sdk from npm, and runs the unit
+      # tests, type check, lint, format check, bundle import check and Callstack's package check.
+      - name: Build, test and pack the plugin
+        env:
+          WORK: ${{ runner.temp }}/agent-device-build
+        run: |
+          umask 022
+          scripts/build.sh
