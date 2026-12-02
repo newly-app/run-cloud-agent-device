@@ -2,12 +2,18 @@ import type { CliFlags } from '@agent-device/contracts/command';
 import { rejectRefusedProviderProfileFields } from '@agent-device/contracts/provider-profile-fields';
 import type { ProviderConnectionVerification } from '@agent-device/contracts/remote';
 import { AppError } from '@agent-device/kernel/errors';
-import { createRunCloudApi, runCloudCall } from './client.ts';
+import {
+  createRunCloudApi,
+  readAttachedSession,
+  runCloudCall,
+  type RunCloudSessionAttachment,
+} from './client.ts';
 import {
   RUNCLOUD_PROFILE_FIELDS,
   RUNCLOUD_PROVIDER,
   RUNCLOUD_SERVICE,
   selectRunCloudDevice,
+  sessionDeviceSelection,
   type RunCloudPlatform,
 } from './device.ts';
 
@@ -20,6 +26,57 @@ export const RUNCLOUD_CREDENTIAL_VARIABLES = [
 export const RUNCLOUD_BASE_URL_VARIABLE = 'RUN_CLOUD_API_URL';
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Read the same bearer whether the router passes the booking URL or extracts its token. */
+export function readRunCloudAttachment(env: Env): RunCloudSessionAttachment | undefined {
+  const value = env.RUN_CLOUD_API_TOKEN?.trim() || readRunCloudApiKey(env);
+  if (!value) return undefined;
+  const url = URL.parse(value);
+  const token = url ? url.searchParams.get('token') : value;
+  const invalid = () =>
+    new AppError('INVALID_ARGS', 'Expected a signed run.cloud booking URL or its session token.');
+  if (url && (url.protocol !== 'https:' || !token?.startsWith('eyJ'))) throw invalid();
+  if (!token?.startsWith('eyJ')) return undefined;
+  // Decode only to select the device. The run.cloud API authenticates the bearer.
+  let claims;
+  try {
+    claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString());
+  } catch {
+    throw invalid();
+  }
+  if (claims?.aud !== 'serve-sim' || claims.scope !== 'serve-sim.embed') {
+    if (url) throw invalid();
+    return undefined;
+  }
+  const project = claims.project_id;
+  const match =
+    typeof project === 'string' && /^run-cloud:(ios|android):([A-Za-z0-9_-]{1,128})$/.exec(project);
+  if (
+    !match ||
+    (url?.searchParams.has('project_id') && url.searchParams.get('project_id') !== project)
+  )
+    throw invalid();
+  return { platform: match[1] as RunCloudPlatform, sessionId: match[2]!, token };
+}
+
+export function requireAttachedPlatform(
+  attachment: RunCloudSessionAttachment,
+  flags: Pick<CliFlags, 'platform' | 'device' | 'providerOsVersion'>,
+): RunCloudPlatform {
+  if (flags.platform !== undefined && requireRunCloudPlatform(flags) !== attachment.platform) {
+    throw new AppError(
+      'INVALID_ARGS',
+      `The run.cloud credential is for an ${attachment.platform} session.`,
+    );
+  }
+  if (flags.device || flags.providerOsVersion) {
+    throw new AppError(
+      'INVALID_ARGS',
+      'The booked run.cloud session already has a device and OS version.',
+    );
+  }
+  return attachment.platform;
+}
 
 export function readRunCloudApiKey(env: Env): string | undefined {
   for (const name of RUNCLOUD_CREDENTIAL_VARIABLES) {
@@ -57,8 +114,11 @@ export function requireRunCloudPlatform(flags: Pick<CliFlags, 'platform'>): RunC
 /** `agent-device connect runcloud`: the profile a lease reads. No session starts until a device command. */
 export function resolveRunCloudConnection({ flags, env }: { flags: CliFlags; env: Env }) {
   rejectRefusedProviderProfileFields(flags, RUNCLOUD_PROFILE_FIELDS);
-  requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`);
-  const platform = requireRunCloudPlatform(flags);
+  const attachment = readRunCloudAttachment(env);
+  if (!attachment) requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`);
+  const platform = attachment
+    ? requireAttachedPlatform(attachment, flags)
+    : requireRunCloudPlatform(flags);
   const selection = selectRunCloudDevice(platform, flags);
   return {
     profile: {
@@ -82,31 +142,39 @@ export async function verifyRunCloudConnection({
   fetch?: typeof globalThis.fetch;
 }): Promise<ProviderConnectionVerification> {
   rejectRefusedProviderProfileFields(flags, RUNCLOUD_PROFILE_FIELDS);
-  const apiKey = requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`);
-  const platform = requireRunCloudPlatform(flags);
-  const selection = selectRunCloudDevice(platform, flags);
+  const attachment = readRunCloudAttachment(env);
   const api = createRunCloudApi({
-    apiKey,
-    ...(readRunCloudBaseUrl(env) ? { baseUrl: readRunCloudBaseUrl(env) } : {}),
-    ...(fetch ? { fetch } : {}),
+    apiKey: attachment?.token ?? requireRunCloudApiKey(env, `connect ${RUNCLOUD_PROVIDER}`),
+    baseUrl: readRunCloudBaseUrl(env),
+    fetch,
   });
-  await runCloudCall('verify', async () => await api[platform].list());
+  const platform = attachment
+    ? requireAttachedPlatform(attachment, flags)
+    : requireRunCloudPlatform(flags);
+  const booked = attachment ? await readAttachedSession(api, attachment) : undefined;
+  const selection = booked ? sessionDeviceSelection(booked) : selectRunCloudDevice(platform, flags);
+  if (!booked) await runCloudCall('verify', async () => await api[platform].list());
+  const osVersion =
+    booked?.platformVersion ??
+    booked?.osVersion ??
+    (selection.platform === 'ios' ? selection.platformVersion : undefined);
   return {
     provider: RUNCLOUD_PROVIDER,
     service: RUNCLOUD_SERVICE,
-    verificationMessage: `run.cloud API key verified; the ${platform === 'ios' ? 'Simulator' : 'emulator'} starts on the first device command.`,
+    verificationMessage: attachment
+      ? 'Connected to the booked run.cloud session.'
+      : `run.cloud API key verified; the ${platform === 'ios' ? 'Simulator' : 'emulator'} starts on the first device command.`,
     device: {
       status: 'deferred',
       name: selection.name,
       platform,
-      ...(selection.platform === 'ios' && selection.platformVersion
-        ? { osVersion: selection.platformVersion }
-        : {}),
+      ...(osVersion ? { osVersion } : {}),
     },
     app: {
       status: 'missing',
-      message:
-        platform === 'ios'
+      message: attachment
+        ? 'Open an installed app or use agent-device install.'
+        : platform === 'ios'
           ? 'Install a Simulator .app after the session starts: agent-device install <bundle id> <path>.'
           : 'Install an .apk after the session starts: agent-device install <package> <path>.',
     },

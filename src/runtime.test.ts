@@ -35,6 +35,36 @@ function runtimeWith(fake: ReturnType<typeof fakeRunCloud>, extra: Record<string
 const allocate = (runtime: ReturnType<typeof runtimeWith>, value: DeviceLease, flags = {}) =>
   runtime.leaseLifecycle.allocate!(value, { flags });
 
+test('an attachment controls a booked device without renting it or deleting it', async () => {
+  const fake = fakeRunCloud();
+  const booked = await fake.api.android.create({});
+  const runtime = runtimeWith(fake, {
+    attachment: {
+      platform: 'android',
+      sessionId: booked.id,
+      token: 'booking-token',
+    },
+  });
+  const attachment = lease('attachment', 'android-instance');
+  expect(await allocate(runtime, attachment)).toMatchObject({ runCloudSessionId: booked.id });
+  await runtime.leaseLifecycle.heartbeat!(attachment);
+  expect(fake.called('keepAlive')[0]?.args).toEqual([booked.id]);
+  expect(await runtime.leaseLifecycle.release!(attachment)).toMatchObject({ release: 'confirmed' });
+  expect(await allocate(runtime, attachment)).toMatchObject({ runCloudSessionId: booked.id });
+  await runtime.shutdown!();
+
+  expect(fake.called('create')).toHaveLength(1);
+  expect(fake.called('list')).toHaveLength(0);
+  expect(fake.called('delete')).toHaveLength(0);
+  expect(fake.sessions.get(booked.id)?.status).toBe('active');
+
+  fake.sessions.get(booked.id)!.status = 'released';
+  await expect(allocate(runtime, attachment)).rejects.toMatchObject({
+    details: { status: 410, releaseStatus: 'confirmed' },
+  });
+  expect(fake.called('create')).toHaveLength(1);
+});
+
 test('a lease creates an iOS session under its own idempotency key and tag, waits for it, and its release deletes it', async () => {
   const fake = fakeRunCloud({ activeAfter: 2 });
   const runtime = runtimeWith(fake);

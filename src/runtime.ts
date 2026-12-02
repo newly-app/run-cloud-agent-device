@@ -30,9 +30,11 @@ import type { DeviceInfo } from '@agent-device/kernel/device';
 import { AppError } from '@agent-device/kernel/errors';
 import {
   createRunCloudApi,
+  readAttachedSession,
   runCloudCall,
   RUNCLOUD_DEFAULT_API_URL,
   type RunCloudApi,
+  type RunCloudSessionAttachment,
 } from './client.ts';
 import {
   buildRunCloudDevice,
@@ -44,14 +46,18 @@ import {
   RUNCLOUD_PROFILE_FIELDS,
   RUNCLOUD_PROVIDER,
   selectRunCloudDevice,
+  sessionDeviceSelection,
   type RunCloudDeviceSelection,
   type RunCloudPlatform,
 } from './device.ts';
 import { createRunCloudInteractor, type RunCloudSession } from './interactor.ts';
+import { requireAttachedPlatform } from './connection.ts';
 
 export type RunCloudRuntimeOptions = Readonly<{
   /** The run.cloud API key; a lease refuses without one, and the daemon still starts. */
   apiKey?: string;
+  /** An externally booked session; its owner retains the rental. */
+  attachment?: RunCloudSessionAttachment;
   /** https://api.run.cloud unless set. */
   baseUrl?: string;
   clientVersion: string;
@@ -176,15 +182,10 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
 
   constructor(options: RunCloudRuntimeOptions) {
     this.options = options;
-    this.rentalRecoveryPrincipal = resolveRuntimeInstance(options);
-    this.api =
-      options.api ??
-      (options.apiKey
-        ? createRunCloudApi({
-            apiKey: options.apiKey,
-            ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-          })
-        : undefined);
+    const apiKey = options.attachment?.token ?? options.apiKey;
+    this.rentalRecoveryPrincipal = resolveRuntimeInstance({ ...options, apiKey });
+    const baseUrl = options.baseUrl;
+    this.api = options.api ?? (apiKey ? createRunCloudApi({ apiKey, baseUrl }) : undefined);
     this.readyPollMs = options.readyPollMs ?? READY_POLL_MS;
     this.tagRetryMs = options.tagRetryMs ?? TAG_RETRY_MS;
     this.createSettleMs = options.createSettleMs ?? CREATE_SETTLE_MS;
@@ -263,7 +264,7 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
   async shutdown(): Promise<void> {
     const sessions = [...this.sessions.values()];
     this.sessions.clear();
-    if (sessions.length === 0 || !this.api) return;
+    if (this.options.attachment || sessions.length === 0 || !this.api) return;
     await Promise.allSettled(
       sessions.map(async (session) => await this.stopSession(session.platform, session.sessionId)),
     );
@@ -278,23 +279,32 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
     rejectRefusedProviderProfileFields(context?.flags, RUNCLOUD_PROFILE_FIELDS);
     const existing = this.sessions.get(lease.leaseId);
     if (existing) return { runCloudSessionId: existing.sessionId, device: existing.device };
-    const selection = selectRunCloudDevice(platform, context?.flags);
+    const attachment = this.options.attachment;
+    const requested = attachment ? undefined : selectRunCloudDevice(platform, context?.flags);
     const api = this.requireApi();
-    // An allocation cancelled before its create is sent starts nothing, so there is nothing to release.
     context?.signal?.throwIfAborted();
-    // The daemon journals the lease's tag before the create, so a daemon that restarts before the
-    // create answers can still find and release the session by it.
-    context?.rental?.beforeCreate(leaseTagValue(lease.leaseId));
+    if (requested) context?.rental?.beforeCreate(leaseTagValue(lease.leaseId));
     let sessionId: string | undefined;
     try {
-      // The lease's own idempotency key: an allocation retried after a lost answer reaches the same session.
-      const created = await runCloudCall(
-        'create',
-        async () => await api[platform].create(this.createOptions(lease, selection)),
-      );
-      sessionId = created.id;
-      context?.rental?.rented(created.id);
-      const active = await this.untilActive(api, platform, created, context);
+      let active: SimulatorSession;
+      if (attachment) {
+        requireAttachedPlatform(attachment, { ...context?.flags, platform });
+        active = await readAttachedSession(api, attachment);
+        if (this.sessions.size > 0 && !this.sessions.has(lease.leaseId)) {
+          throw new AppError(
+            'INVALID_ARGS',
+            'The booked run.cloud session already has a local attachment.',
+          );
+        }
+      } else {
+        const created = await runCloudCall(
+          'create',
+          async () => await api[platform].create(this.createOptions(lease, requested!)),
+        );
+        sessionId = created.id;
+        context?.rental?.rented(created.id);
+        active = await this.untilActive(api, platform, created, context);
+      }
       context?.signal?.throwIfAborted();
       const session: RunCloudSession = {
         lease,
@@ -302,7 +312,7 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
         sessionId: active.id,
         device: buildRunCloudDevice(
           lease,
-          selection,
+          requested ?? sessionDeviceSelection(active),
           active.platformVersion ?? active.osVersion ?? undefined,
         ),
       };
@@ -313,6 +323,7 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
       // so whatever this allocation started is released here. A cancelled allocation ends with the
       // cancellation itself, whichever await the abort reached.
       const failure = context?.signal?.aborted ? context.signal.reason : error;
+      if (attachment) throw releaseConfirmed(failure);
       throw await this.releaseUnallocated(api, platform, lease, sessionId, failure);
     }
   }
@@ -446,17 +457,25 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
         async () => await api[session.platform].keepAlive(session.sessionId),
       );
     } catch (error) {
-      if (!isEndedSessionError(error)) throw error;
-      // run.cloud ended the session (a timeout, or a release elsewhere): the typed reason lets the
-      // daemon retire the lease, so the next command allocates a fresh device.
+      const attachment = this.options.attachment;
+      const tokenEnded =
+        attachment &&
+        error instanceof AppError &&
+        error.details?.runCloudCode === 'invalid_session_token';
+      if (!isEndedSessionError(error) && !tokenEnded) throw error;
+      // Retire the local lease when the remote device or its credential is gone.
       this.sessions.delete(lease.leaseId);
       throw new AppError(
         'COMMAND_FAILED',
-        'run.cloud ended the session behind this lease.',
+        tokenEnded
+          ? 'The run.cloud session URL has expired or is no longer valid.'
+          : 'run.cloud ended the session behind this lease.',
         {
           reason: LEASE_REASONS.instanceEnded.reason,
           runCloudSessionId: session.sessionId,
-          hint: 'Run the command again; it starts a new session.',
+          hint: attachment
+            ? 'Get an active booking URL from the session owner, then restart the daemon.'
+            : 'Run the command again; it starts a new session.',
         },
         error,
       );
@@ -466,6 +485,10 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
 
   private async release(lease: DeviceLease): Promise<Record<string, unknown> | undefined> {
     const session = this.sessions.get(lease.leaseId);
+    if (this.options.attachment) {
+      this.sessions.delete(lease.leaseId);
+      return session ? { runCloudSessionId: session.sessionId } : undefined;
+    }
     if (session) {
       // Forgotten only once released, so a release that failed can be retried for the same session.
       await this.stopSession(session.platform, session.sessionId);
@@ -497,6 +520,7 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
   ): Promise<boolean> {
     const platform = this.platformOf(lease);
     if (!platform) return false;
+    if (this.options.attachment) return true;
     if (instanceId) {
       await this.stopSession(platform, instanceId);
       return true;

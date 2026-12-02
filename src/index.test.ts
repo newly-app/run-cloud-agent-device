@@ -4,6 +4,7 @@ import type { ProviderPluginHost } from 'agent-device/plugins';
 import { AppError } from '@agent-device/kernel/errors';
 import { resolveProviderPlugins, startProviderRegistry } from '@agent-device/plugins/registry';
 import runcloud from './index.ts';
+import { resolveRunCloudConnection, verifyRunCloudConnection } from './connection.ts';
 
 const host = (env: Record<string, string | undefined>): ProviderPluginHost => ({
   env,
@@ -40,11 +41,12 @@ test('the plugin declares itself as agent-device plugin API version 3 expects, r
     usesCloudWebDriverLease: false,
   });
   expect(provider(runcloud({ apiKey: 'rc_x' })).credentials.variables).toEqual([
+    'RUN_CLOUD_API_TOKEN',
     'RUN_CLOUD_API_URL',
   ]);
   expect(
     provider(runcloud({ apiKey: 'rc_x', baseUrl: 'https://x.test' })).credentials.variables,
-  ).toEqual([]);
+  ).toEqual(['RUN_CLOUD_API_TOKEN']);
 });
 
 test('package.json claims what the factory returns, as agent-device checks before and after the import', () => {
@@ -167,3 +169,56 @@ test('verify lists sessions at the address the options or RUN_CLOUD_API_URL name
     'https://api.run.cloud/run-cloud/ios Bearer rc_wrong',
   ]);
 });
+
+test.each(['url', 'token'])(
+  'connect accepts the booking %s in RUN_CLOUD_API_TOKEN and infers the platform',
+  async (kind) => {
+    const claims = Buffer.from(
+      JSON.stringify({
+        aud: 'serve-sim',
+        scope: 'serve-sim.embed',
+        project_id: 'run-cloud:android:rc_android_1',
+      }),
+    ).toString('base64url');
+    const token = `eyJhbGciOiJIUzI1NiJ9.${claims}.synthetic`;
+    const env = {
+      ...KEY,
+      RUN_CLOUD_API_URL: 'https://api.example.test',
+      RUN_CLOUD_API_TOKEN:
+        kind === 'url'
+          ? `https://viewer.example.test/?project_id=run-cloud%3Aandroid%3Arc_android_1&device=pixel&token=${token}`
+          : token,
+    };
+    const flags = { json: false, help: false, version: false };
+    const response = await verifyRunCloudConnection({
+      flags,
+      env,
+      fetch: async (input, init) => {
+        expect(String(input)).toBe('https://api.example.test/run-cloud/android/rc_android_1');
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+        return Response.json({
+          id: 'rc_android_1',
+          platform: 'android',
+          status: 'active',
+          model: 'pixel',
+        });
+      },
+    });
+    expect(response.device).toMatchObject({ platform: 'android', name: 'pixel' });
+    expect(resolveRunCloudConnection({ flags, env })).toEqual({
+      profile: { leaseProvider: 'runcloud', platform: 'android' },
+    });
+    expect(() =>
+      resolveRunCloudConnection({
+        flags,
+        env: { ...env, RUN_CLOUD_API_TOKEN: 'https://viewer.example.test/?token=secret' },
+      }),
+    ).toThrow(/signed run.cloud booking URL/);
+    expect(() =>
+      resolveRunCloudConnection({
+        flags: { ...flags, platform: 'ios' },
+        env,
+      }),
+    ).toThrow(/android session/);
+  },
+);

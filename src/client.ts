@@ -1,4 +1,4 @@
-import { Client, type SimulatorClient } from '@run-cloud/sdk';
+import { Client, type SimulatorClient, type SimulatorSession } from '@run-cloud/sdk';
 import { AppError } from '@agent-device/kernel/errors';
 import type { RunCloudPlatform } from './device.ts';
 
@@ -42,6 +42,27 @@ export type RunCloudSimulators = Pick<
   Partial<RunCloudAppLifecycle>;
 
 export type RunCloudApi = Readonly<Record<RunCloudPlatform, RunCloudSimulators>>;
+
+export type RunCloudSessionAttachment = {
+  platform: RunCloudPlatform;
+  sessionId: string;
+  token: string;
+};
+
+export async function readAttachedSession(
+  api: RunCloudApi,
+  attachment: RunCloudSessionAttachment,
+): Promise<SimulatorSession> {
+  const { platform, sessionId } = attachment;
+  const session = await runCloudCall('attach', async () => await api[platform].get(sessionId));
+  if (session.id !== sessionId || session.platform !== platform) {
+    throw new AppError('COMMAND_FAILED', 'The run.cloud endpoint returned a different session.');
+  }
+  if (session.status !== 'active') {
+    throw new AppError('COMMAND_FAILED', 'The run.cloud session has ended.', { status: 410 });
+  }
+  return session;
+}
 
 export type RunCloudApiOptions = Readonly<{
   apiKey: string;
@@ -157,12 +178,15 @@ export function runCloudFailure(action: string, error: unknown): unknown {
     );
   }
   if (error.status === 401 || error.status === 403) {
+    const sessionToken = error.code === 'invalid_session_token';
     return new AppError(
       'UNAUTHORIZED',
-      `run.cloud refused the API key (${error.status}): ${detail}`,
+      `run.cloud refused the ${sessionToken ? 'session token' : 'API key'} (${error.status}): ${detail}`,
       {
         ...details,
-        hint: 'Set RUN_CLOUD_API_KEY to an API key from https://run.cloud/dashboard/keys, then run `agent-device daemon stop`.',
+        hint: sessionToken
+          ? 'Get an active booking URL from the session owner, then restart the daemon.'
+          : 'Set RUN_CLOUD_API_KEY to an API key from https://run.cloud/dashboard/keys, then run `agent-device daemon stop`.',
       },
       error,
     );

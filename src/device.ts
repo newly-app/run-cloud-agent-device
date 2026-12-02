@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SimulatorSession } from '@run-cloud/sdk';
 import type { DeviceLease } from '@agent-device/contracts/device';
 import type { ProviderProfileFieldDeclaration } from '@agent-device/contracts/provider-profile-fields';
 import type { DeviceInfo } from '@agent-device/kernel/device';
@@ -127,6 +128,16 @@ export function selectRunCloudDevice(
     deviceName: device.deviceName,
     ...(platformVersion ? { platformVersion } : {}),
   };
+}
+
+export function sessionDeviceSelection(session: SimulatorSession): RunCloudDeviceSelection {
+  if (session.platform === 'android') {
+    const model = session.model ?? ANDROID_DEFAULT_MODEL;
+    return { platform: 'android', name: model, model };
+  }
+  const model = session.model ?? 'iphone';
+  const name = session.deviceName ?? IOS_DEVICES[model === 'ipad' ? 'ipad' : 'iphone'].deviceName;
+  return { platform: 'ios', name, model, deviceName: name };
 }
 
 export function platformForLeaseBackend(backend: string): RunCloudPlatform | undefined {

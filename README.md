@@ -28,7 +28,7 @@ On agent-device 0.22, until 0.2.x is published as `latest`, name the dist-tag or
 
 ```bash
 npm install -g agent-device@nightly-0.22         # a 0.22 nightly, such as 0.22.0-nightly-0-22.20261127.255
-agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-device@0.2.0-next.2
+agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-device@0.2.0-next.3
 ```
 
 `plugins update` keeps the tag or version `plugins add` was given, so a plugin added as `@next` stays on `next`. When 0.2.x is published as `latest`, run `agent-device plugins add @run-cloud/agent-device@latest` once to follow `latest` again.
@@ -36,12 +36,14 @@ agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-
 `plugins add` also installs a local build: give it the tarball's path, absolute or starting with `./` (agent-device reports its compatibility as unchecked):
 
 ```bash
-agent-device plugins add ./run-cloud-agent-device-0.2.0-next.2.tgz
+agent-device plugins add ./run-cloud-agent-device-0.2.0-next.3.tgz
 ```
 
 After you add or update the plugin, close open sessions and run `agent-device daemon stop`; the next device command loads it.
 
 ## Connect
+
+If your booking service already has a device, [connect to the booked session](#connect-to-a-booked-session). To have agent-device book one, use an account API key.
 
 ```bash
 export RUN_CLOUD_API_KEY=rc_live_...      # an API key from https://run.cloud/dashboard/keys
@@ -62,6 +64,29 @@ Pick the device with `--device`:
 | Android emulator, Pixel family (default) | `--platform android`, or `--device pixel` |
 
 On iOS, `--device` also takes the Simulator's name, and `--provider-os-version` takes `26` or `26.5`. run.cloud picks the Android version, so `--provider-os-version` is refused on Android. Every other provider flag, such as `--provider-app`, is refused with the flag's name.
+
+### Connect to a booked session
+
+Book with your account API key using `cloud.ios.create(...)` or `cloud.android.create(...)`.
+Once the session is active, give its signed `session.url` to the agent in
+`RUN_CLOUD_API_TOKEN`. The bearer from `new URL(session.url).searchParams.get('token')`
+works there too. A booking in this variable takes precedence over an account key.
+Treat the whole URL as a secret.
+
+```sh
+export RUN_CLOUD_API_TOKEN="$BOOKED_SESSION_URL"
+export AGENT_DEVICE_SESSION=checkout-agent
+agent-device connect runcloud
+```
+
+The URL selects the device and platform. Install, open, input, snapshot and
+screenshot use that session. Disconnect detaches the agent. Your booking service
+releases the session with `cloud.ios.delete(session.id)` or
+`cloud.android.delete(session.id)`. Access ends on release or expiry.
+The signed URL grants viewer control of that lease, including the ability to end it.
+An app upload already authorized can write its reserved object for up to one minute.
+Completing the upload or installing it requires the session to be active.
+When switching bookings, restart the agent-device daemon with the new URL.
 
 ## Install and run an app
 

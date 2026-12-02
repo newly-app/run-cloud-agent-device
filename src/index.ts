@@ -41,7 +41,9 @@ function runcloud(options: RunCloudPluginOptions = {}): ProviderAgentDevicePlugi
         provider: RUNCLOUD_PROVIDER,
         credentials: {
           variables: [
-            ...(options.apiKey ? [] : RUNCLOUD_CREDENTIAL_VARIABLES),
+            ...(options.apiKey
+              ? [RUNCLOUD_CREDENTIAL_VARIABLES[1]]
+              : RUNCLOUD_CREDENTIAL_VARIABLES),
             ...(options.baseUrl ? [] : [RUNCLOUD_BASE_URL_VARIABLE]),
           ],
         },
@@ -73,12 +75,15 @@ function runcloud(options: RunCloudPluginOptions = {}): ProviderAgentDevicePlugi
         // No network and no session here: a lease starts its session on its first device command.
         setup: async (host) => {
           const env = withOptions(host).env;
-          const [{ readRunCloudApiKey, readRunCloudBaseUrl }, { createRunCloudRuntime }] =
-            await Promise.all([loadConnection(), import('./runtime.ts')]);
+          const [
+            { readRunCloudApiKey, readRunCloudBaseUrl, readRunCloudAttachment },
+            { createRunCloudRuntime },
+          ] = await Promise.all([loadConnection(), import('./runtime.ts')]);
+          const attachment = readRunCloudAttachment(env);
           const baseUrl = readRunCloudBaseUrl(env);
           const { runtime, platformModule } = createRunCloudRuntime({
-            apiKey: readRunCloudApiKey(env),
-            ...(baseUrl ? { baseUrl } : {}),
+            ...(attachment ? { attachment } : { apiKey: readRunCloudApiKey(env) }),
+            baseUrl,
             clientVersion: host.clientVersion,
             ...(options.inactivityTimeout ? { inactivityTimeout: options.inactivityTimeout } : {}),
             ...(options.hardTimeout ? { hardTimeout: options.hardTimeout } : {}),
