@@ -3,7 +3,7 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 import { mkdtempForTestSync } from './tmp-dir.fixtures.ts';
 import type { DeviceLease } from '@agent-device/contracts/device';
-import { fakeRunCloud } from './fake-runcloud.fixtures.ts';
+import { fakeRunCloud, type FakeRunCloudOptions } from './fake-runcloud.fixtures.ts';
 import { createRunCloudRuntime } from './runtime.ts';
 
 const lease = (
@@ -63,6 +63,35 @@ test('an attachment controls a booked device without renting it or deleting it',
     details: { status: 410, releaseStatus: 'confirmed' },
   });
   expect(fake.called('create')).toHaveLength(1);
+});
+
+test('a booking URL run.cloud rejects ends the lease, and commands name the booking URL to get', async () => {
+  const options: FakeRunCloudOptions = {};
+  const fake = fakeRunCloud(options);
+  const booked = await fake.api.android.create({});
+  const runtime = runtimeWith(fake, {
+    attachment: { platform: 'android', sessionId: booked.id, token: 'booking-token' },
+  });
+  const attachment = lease('attachment', 'android-instance');
+  await allocate(runtime, attachment);
+  const [device] =
+    (await runtime.deviceInventoryProvider({ leaseProvider: 'runcloud', leaseId: 'attachment' })) ??
+    [];
+  const interactor = runtime.getInteractor(device!)!;
+  options.rejectToken = true;
+  const hint = 'Get an active booking URL from the session owner, then restart the daemon.';
+  await expect(interactor.open('demo://item/1')).rejects.toMatchObject({
+    code: 'UNAUTHORIZED',
+    details: { runCloudCode: 'invalid_session_token', hint },
+  });
+  await expect(interactor.open('demo://item/1')).rejects.not.toMatchObject({
+    details: { reason: 'cloud_attachment_token_rejected' },
+  });
+  await expect(runtime.leaseLifecycle.heartbeat!(attachment)).rejects.toMatchObject({
+    code: 'COMMAND_FAILED',
+    message: 'The run.cloud session URL has expired or is no longer valid.',
+    details: { reason: 'provider-instance-ended', hint },
+  });
 });
 
 test('a lease creates an iOS session under its own idempotency key and tag, waits for it, and its release deletes it', async () => {

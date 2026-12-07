@@ -52,12 +52,15 @@ import {
 } from './device.ts';
 import { createRunCloudInteractor, type RunCloudSession } from './interactor.ts';
 import { requireAttachedPlatform } from './connection.ts';
+import { renewingRejectedToken } from './hosted-attachment.ts';
 
 export type RunCloudRuntimeOptions = Readonly<{
   /** The run.cloud API key; a lease refuses without one, and the daemon still starts. */
   apiKey?: string;
   /** An externally booked session; its owner retains the rental. */
   attachment?: RunCloudSessionAttachment;
+  /** The attachment is a booking service's: a token run.cloud rejects is renewed by connecting again. */
+  hosted?: boolean;
   /** https://api.run.cloud unless set. */
   baseUrl?: string;
   clientVersion: string;
@@ -185,7 +188,8 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
     const apiKey = options.attachment?.token ?? options.apiKey;
     this.rentalRecoveryPrincipal = resolveRuntimeInstance({ ...options, apiKey });
     const baseUrl = options.baseUrl;
-    this.api = options.api ?? (apiKey ? createRunCloudApi({ apiKey, baseUrl }) : undefined);
+    const api = options.api ?? (apiKey ? createRunCloudApi({ apiKey, baseUrl }) : undefined);
+    this.api = api && options.hosted ? renewingRejectedToken(api) : api;
     this.readyPollMs = options.readyPollMs ?? READY_POLL_MS;
     this.tagRetryMs = options.tagRetryMs ?? TAG_RETRY_MS;
     this.createSettleMs = options.createSettleMs ?? CREATE_SETTLE_MS;
@@ -460,6 +464,7 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
       const attachment = this.options.attachment;
       const tokenEnded =
         attachment &&
+        !this.options.hosted &&
         error instanceof AppError &&
         error.details?.runCloudCode === 'invalid_session_token';
       if (!isEndedSessionError(error) && !tokenEnded) throw error;

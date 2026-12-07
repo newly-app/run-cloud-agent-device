@@ -37,6 +37,8 @@ export type FakeRunCloudOptions = {
   launchError?: FakeRunCloudError;
   /** Each `true` fails one delete, in order. */
   failDelete?: boolean[];
+  /** Every call fails with run.cloud's 401 for a session token it no longer accepts. */
+  rejectToken?: boolean;
 };
 
 export const IOS_SCREEN = { width: 402, height: 874 };
@@ -198,6 +200,14 @@ export function fakeRunCloud(options: FakeRunCloudOptions = {}) {
       api.terminateApp = async (id: string, bundleId: string) => {
         record('terminateApp', id, bundleId);
         return { ok: true, platform, sessionId: id, bundleId };
+      };
+    }
+    for (const [name, call] of Object.entries(api)) {
+      api[name] = async (...args: unknown[]) => {
+        if (options.rejectToken) {
+          throw new FakeRunCloudError(401, 'session token rejected', 'invalid_session_token');
+        }
+        return await (call as (...args: unknown[]) => Promise<unknown>)(...args);
       };
     }
     return api as unknown as RunCloudSimulators;

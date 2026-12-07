@@ -1,6 +1,10 @@
 import type { ProviderAgentDevicePlugin, ProviderPluginHost } from 'agent-device/plugins';
 import { RUNCLOUD_BASE_URL_VARIABLE, RUNCLOUD_CREDENTIAL_VARIABLES } from './connection.ts';
 import { RUNCLOUD_PROVIDER } from './device.ts';
+import {
+  bindHostedRunCloudAttachment,
+  inspectHostedRunCloudAttachment,
+} from './hosted-attachment.ts';
 
 export type RunCloudPluginOptions = {
   /** Used instead of `RUN_CLOUD_API_KEY` when set. */
@@ -70,6 +74,17 @@ function runcloud(options: RunCloudPluginOptions = {}): ProviderAgentDevicePlugi
             ).verifyRunCloudConnection({
               flags: context.flags,
               env: withOptions(context.host).env,
+            }),
+        },
+        // A session a booking service such as Callstack's Device Router booked with its own key.
+        hostedAttachment: {
+          inspect: (input) => inspectHostedRunCloudAttachment(input),
+          bind: async (host, input) =>
+            await bindHostedRunCloudAttachment(host, input, {
+              ...(options.inactivityTimeout
+                ? { inactivityTimeout: options.inactivityTimeout }
+                : {}),
+              ...(options.hardTimeout ? { hardTimeout: options.hardTimeout } : {}),
             }),
         },
         // No network and no session here: a lease starts its session on its first device command.

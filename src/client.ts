@@ -1,6 +1,9 @@
 import { Client, type SimulatorClient, type SimulatorSession } from '@run-cloud/sdk';
 import { AppError } from '@agent-device/kernel/errors';
 import type { RunCloudPlatform } from './device.ts';
+import { requireSecureApiUrl } from './session-token.ts';
+
+export { requireSecureApiUrl };
 
 export const RUNCLOUD_DEFAULT_API_URL = 'https://api.run.cloud';
 
@@ -78,27 +81,6 @@ export function createRunCloudApi(options: RunCloudApiOptions): RunCloudApi {
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   return { ios: client.ios, android: client.android };
-}
-
-/**
- * The API address the key is sent to: https, or plain http only to this machine (a local stand-in),
- * so the key never crosses a network unencrypted.
- */
-export function requireSecureApiUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new AppError('INVALID_ARGS', `RUN_CLOUD_API_URL is not a URL: ${value}`);
-  }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
-    throw new AppError(
-      'INVALID_ARGS',
-      `RUN_CLOUD_API_URL must be an https address (got ${url.protocol}//${url.host}); the API key is sent to it.`,
-    );
-  }
-  return value.replace(/\/+$/, '');
 }
 
 /** Runs one SDK call and answers its failure as the agent-device error a caller can act on. */

@@ -2,6 +2,7 @@ import type { CliFlags } from '@agent-device/contracts/command';
 import { rejectRefusedProviderProfileFields } from '@agent-device/contracts/provider-profile-fields';
 import type { ProviderConnectionVerification } from '@agent-device/contracts/remote';
 import { AppError } from '@agent-device/kernel/errors';
+import { parseRunCloudAttachment } from './session-token.ts';
 import {
   createRunCloudApi,
   readAttachedSession,
@@ -30,33 +31,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** Read the same bearer whether the router passes the booking URL or extracts its token. */
 export function readRunCloudAttachment(env: Env): RunCloudSessionAttachment | undefined {
   const value = env.RUN_CLOUD_API_TOKEN?.trim() || readRunCloudApiKey(env);
-  if (!value) return undefined;
-  const url = URL.parse(value);
-  const token = url ? url.searchParams.get('token') : value;
-  const invalid = () =>
-    new AppError('INVALID_ARGS', 'Expected a signed run.cloud booking URL or its session token.');
-  if (url && (url.protocol !== 'https:' || !token?.startsWith('eyJ'))) throw invalid();
-  if (!token?.startsWith('eyJ')) return undefined;
-  // Decode only to select the device. The run.cloud API authenticates the bearer.
-  let claims;
-  try {
-    claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString());
-  } catch {
-    throw invalid();
-  }
-  if (claims?.aud !== 'serve-sim' || claims.scope !== 'serve-sim.embed') {
-    if (url) throw invalid();
-    return undefined;
-  }
-  const project = claims.project_id;
-  const match =
-    typeof project === 'string' && /^run-cloud:(ios|android):([A-Za-z0-9_-]{1,128})$/.exec(project);
-  if (
-    !match ||
-    (url?.searchParams.has('project_id') && url.searchParams.get('project_id') !== project)
-  )
-    throw invalid();
-  return { platform: match[1] as RunCloudPlatform, sessionId: match[2]!, token };
+  return value ? parseRunCloudAttachment(value) : undefined;
 }
 
 export function requireAttachedPlatform(

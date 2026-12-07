@@ -27,8 +27,8 @@ agent-device plugins add @run-cloud/agent-device
 On agent-device 0.22, until 0.2.x is published as `latest`, name the dist-tag or the version; `plugins add` passes either to npm:
 
 ```bash
-npm install -g agent-device@nightly-0.22         # a 0.22 nightly, such as 0.22.0-nightly-0-22.20261127.255
-agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-device@0.2.0-next.3
+npm install -g agent-device@nightly-0.22         # a 0.22 nightly, such as 0.22.0-nightly-0-22.20261203.370
+agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-device@0.2.0-next.4
 ```
 
 `plugins update` keeps the tag or version `plugins add` was given, so a plugin added as `@next` stays on `next`. When 0.2.x is published as `latest`, run `agent-device plugins add @run-cloud/agent-device@latest` once to follow `latest` again.
@@ -36,7 +36,7 @@ agent-device plugins add @run-cloud/agent-device@next     # or @run-cloud/agent-
 `plugins add` also installs a local build: give it the tarball's path, absolute or starting with `./` (agent-device reports its compatibility as unchecked):
 
 ```bash
-agent-device plugins add ./run-cloud-agent-device-0.2.0-next.3.tgz
+agent-device plugins add ./run-cloud-agent-device-0.2.0-next.4.tgz
 ```
 
 After you add or update the plugin, close open sessions and run `agent-device daemon stop`; the next device command loads it.
@@ -87,6 +87,20 @@ The signed URL grants viewer control of that lease, including the ability to end
 An app upload already authorized can write its reserved object for up to one minute.
 Completing the upload or installing it requires the session to be active.
 When switching bookings, restart the agent-device daemon with the new URL.
+
+### Device Router / hosted attachment
+
+A booking service built into agent-device, such as Callstack's Device Router, books the
+session with its own key and hands it over with `agent-device connect cloud --vendor runcloud`.
+agent-device then passes the booking to this plugin's `hostedAttachment` hook, which needs
+agent-device `0.22.0-nightly-0-22.20261203.370` or later and plugin `0.2.0-next.4` or later.
+
+The booking's `token` is the same credential `RUN_CLOUD_API_TOKEN` takes: the signed
+`session.url` or its `token` value. It selects the session and platform; the booking's own id
+is not used. `data.apiUrl` may name the run.cloud API (https; `https://api.run.cloud` when left
+out), and other `data` keys are ignored. The plugin reads no credential from the environment,
+makes no request until a device command, never releases the session, and stops using it when
+the booking's `expiresAt` passes.
 
 ## Install and run an app
 
@@ -139,7 +153,7 @@ A JavaScript host that loads the plugin itself, or `plugins["@run-cloud/agent-de
 
 ## How it is built
 
-agent-device's provider plugins bundle parts of agent-device that are not published on their own. This package is built the same way Callstack builds `@agent-device/revyl` and `@agent-device/limrun`: inside agent-device's repository, at the published agent-device version in [`AGENT_DEVICE_VERSION`](AGENT_DEVICE_VERSION). A release such as `0.21.42` is built from its tag `v0.21.42`. While 0.22 is unreleased, the file names a 0.22 nightly, such as `0.22.0-nightly-0-22.20261127.255`, and the build clones its tag `nightly-0.22/v0.22.0-nightly-0-22.20261127.255`, which agent-device's release workflow puts on the exact commit of the 0.22 branch the nightly was built from (`3340ed0bd` for that nightly). To move to a newer nightly or to the 0.22.0 release, change the file and run the build. It also bundles `@run-cloud/sdk`, so the published package has no dependencies to install.
+agent-device's provider plugins bundle parts of agent-device that are not published on their own. This package is built the same way Callstack builds `@agent-device/revyl` and `@agent-device/limrun`: inside agent-device's repository, at the published agent-device version in [`AGENT_DEVICE_VERSION`](AGENT_DEVICE_VERSION). A release such as `0.21.42` is built from its tag `v0.21.42`. While 0.22 is unreleased, the file names a 0.22 nightly, such as `0.22.0-nightly-0-22.20261203.370`, and the build clones its tag `nightly-0.22/v0.22.0-nightly-0-22.20261203.370`, which agent-device's release workflow puts on the exact commit of the 0.22 branch the nightly was built from (`a23c53254` for that nightly). To move to a newer nightly or to the 0.22.0 release, change the file and run the build. It also bundles `@run-cloud/sdk`, so the published package has no dependencies to install.
 
 ```bash
 scripts/build.sh                                  # bundles @run-cloud/sdk from npm, in the range its devDependency names
