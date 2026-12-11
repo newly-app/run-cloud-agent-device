@@ -292,7 +292,9 @@ class RunCloudRuntimeImplementation implements RunCloudRuntime {
     try {
       let active: SimulatorSession;
       if (attachment) {
-        requireAttachedPlatform(attachment, { ...context?.flags, platform });
+        // A booking service such as Device Router booked the session from these same --device and --os.
+        const flags = this.options.hosted ? { platform } : { ...context?.flags, platform };
+        requireAttachedPlatform(attachment, flags);
         active = await readAttachedSession(api, attachment);
         if (this.sessions.size > 0 && !this.sessions.has(lease.leaseId)) {
           throw new AppError(

@@ -414,6 +414,24 @@ test('the hosted runtime never deletes the booked session, and shuts down when t
   }
 });
 
+test('a hosted attachment allocates with the --device and --os flags `connect cloud` booked it from', async () => {
+  const fake = fakeRunCloud();
+  const booked = await fake.api.ios.create({});
+  const setup = await bindHostedRunCloudAttachment(
+    host({}),
+    booking({ platform: 'ios', token: sessionToken('ios', booked.id) }),
+    { api: fake.api },
+  );
+  const runtime = setup.runtime as RunCloudRuntime;
+  const flags = { platform: 'ios', device: 'iphone-17e', providerOsVersion: 'iOS 26' };
+  await expect(
+    runtime.leaseLifecycle.allocate!({ ...attachedLease, backend: 'ios-instance' }, {
+      flags,
+    } as never),
+  ).resolves.toMatchObject({ runCloudSessionId: booked.id });
+  await setup.dispose?.();
+});
+
 test('a booking token run.cloud rejects before it expires fails allocation, heartbeat and commands with the reason that renews it', async () => {
   const options: FakeRunCloudOptions = {};
   const fake = fakeRunCloud(options);
