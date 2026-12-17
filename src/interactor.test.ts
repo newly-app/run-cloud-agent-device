@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { mkdtempForTestSync } from './tmp-dir.fixtures.ts';
 import type { DeviceLease } from '@agent-device/contracts/device';
 import type { GesturePlan } from '@agent-device/contracts/gesture-plan-types';
@@ -9,6 +9,7 @@ import {
   ANDROID_SCREEN,
   FakeRunCloudError,
   fakeRunCloud,
+  iosTree,
   IOS_SCREEN,
   type FakeRunCloudOptions,
 } from './fake-runcloud.fixtures.ts';
@@ -290,4 +291,57 @@ test('text longer than one typeText goes in pieces, in order', async () => {
   expect(fake.called('typeText').map((call) => (call.args[1] as string).length)).toEqual([
     10_000, 5,
   ]);
+});
+
+function observeEmail(...values: string[]) {
+  const { fake, session, interactor } = setup('ios');
+  session.screen = IOS_SCREEN;
+  const read = vi.spyOn(fake.api.ios, 'accessibilityTree').mockImplementation(async () => {
+    const tree = iosTree();
+    const field = tree.roots[0]!.children.find((node) => node.identifier === 'email')!;
+    field.value = values.length > 1 ? values.shift()! : values[0]!;
+    return tree;
+  });
+  return { fake, read, interactor };
+}
+
+test('iOS fill waits for a trailing character without replaying the input', async () => {
+  const { fake, read, interactor } = observeEmail('ivy@example.co', 'ivy@example.com');
+  await interactor.fill(201, 322, 'ivy@example.com');
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(fake.called('typeText').map((call) => call.args[1])).toEqual(['ivy@example.com']);
+});
+
+test.each(['Iy', 'Iv'])(
+  'iOS fill reports stable missing characters without exposing text (%s)',
+  async (partial) => {
+    const { fake, read, interactor } = observeEmail(partial);
+    const error = await interactor.fill(201, 322, 'Ivy').catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: 'COMMAND_FAILED', details: { dispatched: 'unknown' } });
+    expect(String(error) + JSON.stringify(error)).not.toMatch(/Ivy|Iy|Iv/);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(fake.called('typeText')).toHaveLength(1);
+  },
+);
+
+test('iOS fill leaves formatted and secure fields alone and tolerates unavailable AX', async () => {
+  const { read, interactor } = observeEmail('1-2');
+  await interactor.fill(201, 322, '1234');
+  await interactor.fill(201, 382, 'secret');
+  read.mockRejectedValueOnce(new Error('unavailable'));
+  await interactor.fill(201, 322, 'Ivy');
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+test('iOS fill stops checking if the field changes and does not read after a clear', async () => {
+  const { read, interactor } = observeEmail('Iv');
+  const first = iosTree();
+  const field = first.roots[0]!.children.find((node) => node.identifier === 'email')!;
+  field.identifier = 'other';
+  field.value = 'Iv';
+  read.mockResolvedValueOnce(first);
+  await interactor.fill(201, 322, 'Ivy');
+  expect(read).toHaveBeenCalledTimes(2);
+  await interactor.fill(201, 322, '');
+  expect(read).toHaveBeenCalledTimes(2);
 });

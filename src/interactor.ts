@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { SimulatorGestureStep, SimulatorPoint } from '@run-cloud/sdk';
+import type {
+  SimulatorAccessibilityNode,
+  SimulatorGestureStep,
+  SimulatorPoint,
+} from '@run-cloud/sdk';
 import { isDeepLinkTarget } from '@agent-device/contracts/command';
 import type { DeviceLease, DeviceRotation } from '@agent-device/contracts/device';
 import type { GesturePlan, PointerTrajectory } from '@agent-device/contracts/gesture-plan-types';
@@ -234,7 +238,46 @@ class RunCloudInteractor implements Interactor {
       'fill',
       async () => await this.simulators.pressKey(this.id, 'backspace', this.options),
     );
-    if (text) await this.type(text, delayMs);
+    if (!text) return;
+    await this.type(text, delayMs);
+    if (this.session.platform === 'ios' && text.length > 1 && !/[\t\n]/.test(text)) {
+      await this.checkIosFill(x, y, text);
+    }
+  }
+
+  // A completed typeText can still leave a partial value. Read again before reporting it:
+  // the last keystrokes may still be arriving. Never replay a write after focus may have moved.
+  private async checkIosFill(x: number, y: number, text: string): Promise<void> {
+    let previous: SimulatorAccessibilityNode | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await sleep(250, undefined, this.options);
+      const tree = await this.simulators
+        .accessibilityTree(this.id, {
+          ...this.options,
+          timeoutMs: 2000,
+        })
+        .catch(() => {
+          this.signal?.throwIfAborted();
+          // Accessibility is optional for coordinate fills.
+          return undefined;
+        });
+      if (!tree || tree.truncated) return;
+      const field = fieldAt(tree.roots, x, y);
+      if (!field?.value || !isPartialValue(field.value, text)) return;
+      if (previous && (previous.path !== field.path || previous.identifier !== field.identifier))
+        return;
+      if (attempt === 2 && previous?.value === field.value) {
+        throw new AppError(
+          'COMMAND_FAILED',
+          'The iOS field still contains only part of the requested text.',
+          {
+            dispatched: 'unknown',
+            hint: 'Check the field and any app input limits before filling it again.',
+          },
+        );
+      }
+      previous = field;
+    }
   }
 
   /**
@@ -612,4 +655,38 @@ function unsupported(
     command,
     ...details,
   });
+}
+
+// Only inspect a single unambiguous plain text field at the tap location.
+function fieldAt(roots: SimulatorAccessibilityNode[], x: number, y: number) {
+  const pending = [...roots];
+  let field: SimulatorAccessibilityNode | undefined;
+  while (pending.length) {
+    const node = pending.pop()!;
+    pending.push(...node.children);
+    const b = node.bounds;
+    if (
+      node.role !== 'text-field' ||
+      !b ||
+      x < b.x ||
+      x >= b.x + b.width ||
+      y < b.y ||
+      y >= b.y + b.height
+    )
+      continue;
+    if (field || node.states.secure || !node.states.editable || node.states.focused === false)
+      return;
+    field = node;
+  }
+  return field;
+}
+
+// Ignore formatting and substitutions. Only missing characters match.
+function isPartialValue(value: string, text: string): boolean {
+  if (value.length >= text.length) return false;
+  let index = 0;
+  for (const char of text) {
+    if (char === value[index]) index++;
+  }
+  return index === value.length;
 }
