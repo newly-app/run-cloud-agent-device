@@ -116,6 +116,13 @@ agent-device close com.example.app
 agent-device disconnect
 ```
 
+On iOS, `fill` checks the value of a readable plain text field after typing multiple
+characters on one line. If the field shows only part of the text, the plugin reads it
+up to twice more to allow late keystrokes to arrive. A persistent partial value fails
+the command. Check the field and app length limits before trying again. The plugin
+never retypes automatically. Secure fields and fields it cannot identify or read
+are skipped. Keep assertions for the final value in your tests.
+
 iOS devices are Simulators, so they take an app built for the Simulator: a `.app` from `xcodebuild -sdk iphonesimulator` (the plugin packs it), or a `.zip` or `.tar.gz` of one. An `.ipa` built for a physical iPhone is refused. Android emulators take an `.apk`; build a universal `.apk` from an `.aab` first.
 
 ## What works on each platform
